@@ -31,6 +31,15 @@ type ItemRow = {
   updated_at: string;
 };
 
+export type UpdateItemPatch = {
+  status?: RedeemItemRecord["status"];
+  tokenTail?: string;
+  upstreamOrderId?: string | null;
+  plan?: string | null;
+  message?: string | null;
+  error?: string | null;
+};
+
 function now() {
   return new Date().toISOString();
 }
@@ -162,12 +171,7 @@ export function getLatestJob(userId: string) {
 export function updateItem(
   jobId: string,
   itemId: string,
-  patch: Partial<
-    Pick<
-      RedeemItemRecord,
-      "status" | "upstreamOrderId" | "plan" | "message" | "error"
-    >
-  >,
+  patch: UpdateItemPatch,
 ) {
   const existing = db
     .prepare("SELECT * FROM redeem_items WHERE id = ? AND job_id = ?")
@@ -176,10 +180,13 @@ export function updateItem(
 
   const next = {
     status: patch.status ?? existing.status,
-    upstreamOrderId: patch.upstreamOrderId ?? existing.upstream_order_id,
-    plan: patch.plan ?? existing.plan,
-    message: patch.message ?? existing.message,
-    error: patch.error ?? existing.error,
+    tokenTail: patch.tokenTail ?? existing.token_tail,
+    upstreamOrderId: Object.hasOwn(patch, "upstreamOrderId")
+      ? patch.upstreamOrderId
+      : existing.upstream_order_id,
+    plan: Object.hasOwn(patch, "plan") ? patch.plan : existing.plan,
+    message: Object.hasOwn(patch, "message") ? patch.message : existing.message,
+    error: Object.hasOwn(patch, "error") ? patch.error : existing.error,
     updatedAt: now(),
     itemId,
     jobId,
@@ -188,6 +195,7 @@ export function updateItem(
   db.prepare(
     `UPDATE redeem_items
      SET status = @status,
+         token_tail = @tokenTail,
          upstream_order_id = @upstreamOrderId,
          plan = @plan,
          message = @message,

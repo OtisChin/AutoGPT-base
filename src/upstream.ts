@@ -66,6 +66,16 @@ export function recheckUpstreamOrder(orderId: string) {
   );
 }
 
+export function retryUpstreamOrder(orderId: string) {
+  return upstreamJson<{ order_id: string }>(
+    `/api/upi/orders/${encodeURIComponent(orderId)}/retry`,
+    {
+      method: "POST",
+      body: "{}",
+    },
+  );
+}
+
 export function getPendingQueue() {
   return upstreamJson<{ active?: number; pending?: number }>("/api/upi/pending");
 }

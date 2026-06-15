@@ -7,6 +7,7 @@ import {
   createUpstreamOrder,
   getUpstreamOrder,
   recheckUpstreamOrder,
+  retryUpstreamOrder,
   UpstreamError,
   verifyCdk,
 } from "./upstream.js";
@@ -45,6 +46,10 @@ function updateAndEmit(
   updateItem(jobId, itemId, patch);
   const job = setJobStatus(jobId);
   if (job) publish(job);
+}
+
+function tokenTail(token: string) {
+  return token.slice(-6);
 }
 
 async function processItem(
@@ -108,11 +113,15 @@ export function startPolling(jobId: string, itemId: string, upstreamOrderId: str
 
     try {
       const upstream = await enqueue(() => getUpstreamOrder(upstreamOrderId));
+      const status = mapUpstreamStatus(upstream.status);
       updateAndEmit(jobId, itemId, {
-        status: mapUpstreamStatus(upstream.status),
+        status,
         plan: upstream.plan,
         error: upstream.error ?? upstream.detail,
-        message: upstream.message,
+        message:
+          status === "succeeded"
+            ? "ChatGPT Plus 兑换成功"
+            : upstream.message,
       });
     } catch (error) {
       updateAndEmit(jobId, itemId, {
@@ -137,7 +146,73 @@ export async function recheckItem(jobId: string, itemId: string) {
     throw new Error("该任务尚未创建订单，无法复检");
   }
 
+  updateAndEmit(jobId, itemId, {
+    error: null,
+    message: "已提交复检",
+  });
   await enqueue(() => recheckUpstreamOrder(item.upstreamOrderId!));
   startPolling(jobId, itemId, item.upstreamOrderId);
   emit(jobId);
+}
+
+export async function retryItem(jobId: string, itemId: string) {
+  const item = getJob(jobId)?.items.find((candidate) => candidate.id === itemId);
+  if (!item?.upstreamOrderId) {
+    throw new Error("该任务尚未创建订单，无法重试");
+  }
+
+  updateAndEmit(jobId, itemId, {
+    status: "submitting_order",
+    error: null,
+    message: "正在重新提交",
+  });
+  const response = await enqueue(() => retryUpstreamOrder(item.upstreamOrderId!));
+  updateAndEmit(jobId, itemId, {
+    status: "extracting",
+    upstreamOrderId: response.order_id,
+    error: null,
+    message: "已重新提交",
+  });
+  startPolling(jobId, itemId, response.order_id);
+  emit(jobId);
+}
+
+export async function resubmitItem(
+  jobId: string,
+  itemId: string,
+  accessToken: string,
+) {
+  const item = getJob(jobId)?.items.find((candidate) => candidate.id === itemId);
+  if (!item) {
+    throw new Error("任务项不存在");
+  }
+  if (item.status === "succeeded") {
+    throw new Error("已成功的任务无需更换 Token");
+  }
+
+  updateAndEmit(jobId, itemId, {
+    status: "submitting_order",
+    tokenTail: tokenTail(accessToken),
+    upstreamOrderId: null,
+    plan: null,
+    error: null,
+    message: "正在使用新 Token 提交",
+  });
+
+  try {
+    const response = await enqueue(() => createUpstreamOrder(item.cdk, accessToken));
+    updateAndEmit(jobId, itemId, {
+      status: "extracting",
+      upstreamOrderId: response.order_id,
+      plan: null,
+      error: null,
+      message: "已使用新 Token 提交",
+    });
+    startPolling(jobId, itemId, response.order_id);
+  } catch (error) {
+    updateAndEmit(jobId, itemId, {
+      status: "failed",
+      error: error instanceof Error ? error.message : "Token 更换提交失败",
+    });
+  }
 }

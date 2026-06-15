@@ -18,7 +18,7 @@ import {
 } from "./store.js";
 import type { AuthUser } from "./types.js";
 import { getPendingQueue } from "./upstream.js";
-import { recheckItem, startJob } from "./worker.js";
+import { recheckItem, resubmitItem, retryItem, startJob } from "./worker.js";
 
 const router = Router();
 
@@ -44,6 +44,10 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(1).max(128),
+});
+
+const resubmitSchema = z.object({
+  accessToken: z.string().min(20),
 });
 
 function requireUser(request: Parameters<typeof getUserFromRequest>[0]) {
@@ -234,6 +238,59 @@ router.post("/redeem/:jobId/items/:itemId/recheck", async (request, response, ne
       return;
     }
     await recheckItem(request.params.jobId, request.params.itemId);
+    response.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/redeem/:jobId/items/:itemId/retry", async (request, response, next) => {
+  try {
+    const user = requireUser(request);
+    if (!user) {
+      response.status(401).json({ code: "UNAUTHORIZED", message: "请先登录" });
+      return;
+    }
+    const job = getJob(request.params.jobId, user.id);
+    if (!job) {
+      response.status(404).json({ code: "JOB_NOT_FOUND", message: "任务不存在" });
+      return;
+    }
+    const item = getItem(request.params.jobId, request.params.itemId);
+    if (!item) {
+      response.status(404).json({ code: "ITEM_NOT_FOUND", message: "任务项不存在" });
+      return;
+    }
+    await retryItem(request.params.jobId, request.params.itemId);
+    response.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/redeem/:jobId/items/:itemId/resubmit", async (request, response, next) => {
+  try {
+    const user = requireUser(request);
+    if (!user) {
+      response.status(401).json({ code: "UNAUTHORIZED", message: "请先登录" });
+      return;
+    }
+    const job = getJob(request.params.jobId, user.id);
+    if (!job) {
+      response.status(404).json({ code: "JOB_NOT_FOUND", message: "任务不存在" });
+      return;
+    }
+    const item = getItem(request.params.jobId, request.params.itemId);
+    if (!item) {
+      response.status(404).json({ code: "ITEM_NOT_FOUND", message: "任务项不存在" });
+      return;
+    }
+    const payload = resubmitSchema.parse(request.body);
+    await resubmitItem(
+      request.params.jobId,
+      request.params.itemId,
+      payload.accessToken,
+    );
     response.json({ ok: true });
   } catch (error) {
     next(error);
