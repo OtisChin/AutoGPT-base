@@ -277,7 +277,8 @@ router.post("/redeem/:jobId/items/:itemId/recheck", async (request, response, ne
       return;
     }
     await recheckItem(request.params.jobId, request.params.itemId);
-    response.json({ ok: true });
+    const updated = getJob(request.params.jobId, user.id);
+    response.json(serializeJob(updated ?? job));
   } catch (error) {
     next(error);
   }
@@ -301,7 +302,8 @@ router.post("/redeem/:jobId/items/:itemId/retry", async (request, response, next
       return;
     }
     await retryItem(request.params.jobId, request.params.itemId);
-    response.json({ ok: true });
+    const updated = getJob(request.params.jobId, user.id);
+    response.json(serializeJob(updated ?? job));
   } catch (error) {
     next(error);
   }
@@ -330,7 +332,8 @@ router.post("/redeem/:jobId/items/:itemId/resubmit", async (request, response, n
       request.params.itemId,
       payload.accessToken,
     );
-    response.json({ ok: true });
+    const updated = getJob(request.params.jobId, user.id);
+    response.json(serializeJob(updated ?? job));
   } catch (error) {
     next(error);
   }
