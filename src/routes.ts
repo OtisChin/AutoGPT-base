@@ -17,7 +17,7 @@ import {
   serializeJob,
 } from "./store.js";
 import type { AuthUser } from "./types.js";
-import { getPendingQueue } from "./upstream.js";
+import { getPendingQueue, UpstreamError, verifyCdk } from "./upstream.js";
 import { recheckItem, resubmitItem, retryItem, startJob } from "./worker.js";
 
 const router = Router();
@@ -33,6 +33,10 @@ const redeemSchema = z.object({
     )
     .min(1)
     .max(10),
+});
+
+const validateCdksSchema = z.object({
+  cdks: z.array(z.string().trim().min(4).max(128)).min(1).max(10),
 });
 
 const registerSchema = z.object({
@@ -129,6 +133,41 @@ router.post("/auth/logout", (request, response) => {
   logLogout(user, request);
   destroySession(request, response);
   response.status(204).end();
+});
+
+router.post("/redeem/validate-cdks", async (request, response, next) => {
+  try {
+    const user = requireUser(request);
+    if (!user) {
+      response.status(401).json({ code: "UNAUTHORIZED", message: "请先登录" });
+      return;
+    }
+
+    const payload = validateCdksSchema.parse(request.body);
+    const results = [];
+
+    for (const cdk of payload.cdks) {
+      try {
+        await verifyCdk(cdk);
+        results.push({ cdk, valid: true });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "CDK 校验失败";
+        results.push({
+          cdk,
+          valid: false,
+          message:
+            error instanceof UpstreamError && error.status
+              ? message
+              : "CDK 校验失败，请稍后重试",
+        });
+      }
+    }
+
+    response.json({ results });
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.post("/redeem", (request, response, next) => {
