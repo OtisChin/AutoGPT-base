@@ -7,6 +7,12 @@ import {
   loginUser,
   registerUser,
 } from "./auth.js";
+import {
+  getCdkMappingByPublic,
+  markCdkInvalid,
+  normalizePublicCdk,
+  PUBLIC_CDK_PATTERN,
+} from "./cdk-store.js";
 import { subscribe } from "./events.js";
 import {
   createJob,
@@ -27,7 +33,10 @@ const redeemSchema = z.object({
   items: z
     .array(
       z.object({
-        cdk: z.string().min(4).max(128),
+        cdk: z
+          .string()
+          .trim()
+          .regex(PUBLIC_CDK_PATTERN, "CDK 格式不正确"),
         accessToken: z.string().min(20),
       }),
     )
@@ -146,13 +155,37 @@ router.post("/redeem/validate-cdks", async (request, response, next) => {
     const payload = validateCdksSchema.parse(request.body);
     const results = [];
 
-    for (const cdk of payload.cdks) {
+    for (const inputCdk of payload.cdks) {
+      const cdk = normalizePublicCdk(inputCdk);
+      if (!PUBLIC_CDK_PATTERN.test(cdk)) {
+        results.push({
+          cdk,
+          valid: false,
+          message: "CDK 格式应为 CRUSH-PLUS-UPI-XXXXXXXXX",
+        });
+        continue;
+      }
+      const mapping = getCdkMappingByPublic(cdk);
+      if (!mapping) {
+        results.push({ cdk, valid: false, message: "CDK 不存在" });
+        continue;
+      }
+      if (mapping.status !== "available") {
+        results.push({ cdk, valid: false, message: "CDK 已被使用或不可用" });
+        continue;
+      }
       try {
-        await verifyCdk(cdk);
+        await verifyCdk(mapping.upstream_cdk);
         results.push({ cdk, valid: true });
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "CDK 校验失败";
+        if (
+          error instanceof UpstreamError &&
+          (error.status === 400 || error.status === 422)
+        ) {
+          markCdkInvalid(mapping.id, message);
+        }
         results.push({
           cdk,
           valid: false,

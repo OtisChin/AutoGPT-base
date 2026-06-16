@@ -25,6 +25,8 @@ export type RedeemItemInput = {
 export type RedeemItemRecord = {
   id: string;
   cdk: string;
+  cdkMappingId?: string;
+  upstreamCdk?: string;
   tokenTail: string;
   upstreamOrderId?: string;
   status: ItemStatus;

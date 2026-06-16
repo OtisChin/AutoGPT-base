@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import type { CdkMappingRow } from "./cdk-store.js";
+import { normalizePublicCdk, PUBLIC_CDK_PATTERN, syncCdkUsageForItem } from "./cdk-store.js";
 import { db } from "./database.js";
+import { ApiError } from "./errors.js";
 import type {
   ItemStatus,
   RedeemItemInput,
@@ -21,6 +24,8 @@ type ItemRow = {
   id: string;
   job_id: string;
   cdk: string;
+  cdk_mapping_id: string | null;
+  upstream_cdk: string | null;
   token_tail: string;
   upstream_order_id: string | null;
   status: ItemStatus;
@@ -52,6 +57,8 @@ function mapItem(row: ItemRow): RedeemItemRecord {
   return {
     id: row.id,
     cdk: row.cdk,
+    cdkMappingId: row.cdk_mapping_id ?? undefined,
+    upstreamCdk: row.upstream_cdk ?? undefined,
     tokenTail: row.token_tail,
     upstreamOrderId: row.upstream_order_id ?? undefined,
     status: row.status,
@@ -77,7 +84,15 @@ function mapJob(row: JobRow, items: RedeemItemRecord[]): RedeemJobRecord {
 
 function getItems(jobId: string) {
   const rows = db
-    .prepare("SELECT * FROM redeem_items WHERE job_id = ? ORDER BY created_at ASC")
+    .prepare(
+      `SELECT
+         redeem_items.*,
+         cdk_mappings.upstream_cdk
+       FROM redeem_items
+       LEFT JOIN cdk_mappings ON cdk_mappings.id = redeem_items.cdk_mapping_id
+       WHERE redeem_items.job_id = ?
+       ORDER BY redeem_items.created_at ASC`,
+    )
     .all(jobId) as ItemRow[];
   return rows.map(mapItem);
 }
@@ -96,6 +111,14 @@ export function createJob(
 
   const timestamp = now();
   const jobId = randomUUID();
+  const normalizedItems = items.map((item) => ({
+    ...item,
+    cdk: normalizePublicCdk(item.cdk),
+  }));
+  const uniqueCdks = new Set(normalizedItems.map((item) => item.cdk));
+  if (uniqueCdks.size !== normalizedItems.length) {
+    throw new ApiError(400, "DUPLICATE_CDK", "同一批任务中不能重复提交 CDK");
+  }
 
   const insertJob = db.prepare(
     `INSERT INTO redeem_jobs
@@ -105,9 +128,22 @@ export function createJob(
   );
   const insertItem = db.prepare(
     `INSERT INTO redeem_items
-      (id, job_id, cdk, token_tail, status, created_at, updated_at)
+      (id, job_id, cdk, cdk_mapping_id, token_tail, status, created_at, updated_at)
      VALUES
-      (@id, @jobId, @cdk, @tokenTail, @status, @createdAt, @updatedAt)`,
+      (@id, @jobId, @cdk, @cdkMappingId, @tokenTail, @status, @createdAt, @updatedAt)`,
+  );
+  const findMapping = db.prepare(
+    "SELECT * FROM cdk_mappings WHERE public_cdk = ?",
+  );
+  const reserveMapping = db.prepare(
+    `UPDATE cdk_mappings
+     SET status = 'reserved',
+         reserved_by_user_id = @userId,
+         redeem_item_id = @itemId,
+         reserved_at = @timestamp,
+         updated_at = @timestamp,
+         last_error = NULL
+     WHERE id = @id AND status = 'available'`,
   );
 
   db.transaction(() => {
@@ -119,16 +155,41 @@ export function createJob(
       acceptedAt: timestamp,
       updatedAt: timestamp,
     });
-    for (const item of items) {
+    for (const item of normalizedItems) {
+      if (!PUBLIC_CDK_PATTERN.test(item.cdk)) {
+        throw new ApiError(
+          400,
+          "INVALID_CDK_FORMAT",
+          "CDK 格式应为 CRUSH-PLUS-UPI-XXXXXXXXX",
+        );
+      }
+      const mapping = findMapping.get(item.cdk) as CdkMappingRow | undefined;
+      if (!mapping) {
+        throw new ApiError(404, "CDK_NOT_FOUND", "CDK 不存在");
+      }
+      if (mapping.status !== "available") {
+        throw new ApiError(409, "CDK_NOT_AVAILABLE", "CDK 已被使用或不可用");
+      }
+      const itemId = randomUUID();
       insertItem.run({
-        id: randomUUID(),
+        id: itemId,
         jobId,
         cdk: item.cdk,
+        cdkMappingId: mapping.id,
         tokenTail: tokenTail(item.accessToken),
         status: "queued",
         createdAt: timestamp,
         updatedAt: timestamp,
       });
+      const result = reserveMapping.run({
+        id: mapping.id,
+        userId,
+        itemId,
+        timestamp,
+      });
+      if (result.changes !== 1) {
+        throw new ApiError(409, "CDK_NOT_AVAILABLE", "CDK 已被使用或不可用");
+      }
     }
   })();
 
@@ -203,6 +264,7 @@ export function updateItem(
          updated_at = @updatedAt
      WHERE id = @itemId AND job_id = @jobId`,
   ).run(next);
+  syncCdkUsageForItem(itemId, next.status, next.error);
   setJobStatus(jobId);
   return getItem(jobId, itemId);
 }
@@ -221,7 +283,14 @@ export function setJobStatus(jobId: string, status?: RedeemJobRecord["status"]) 
 
 export function getItem(jobId: string, itemId: string) {
   const row = db
-    .prepare("SELECT * FROM redeem_items WHERE id = ? AND job_id = ?")
+    .prepare(
+      `SELECT
+         redeem_items.*,
+         cdk_mappings.upstream_cdk
+       FROM redeem_items
+       LEFT JOIN cdk_mappings ON cdk_mappings.id = redeem_items.cdk_mapping_id
+       WHERE redeem_items.id = ? AND redeem_items.job_id = ?`,
+    )
     .get(itemId, jobId) as ItemRow | undefined;
   return row ? mapItem(row) : null;
 }
@@ -229,7 +298,19 @@ export function getItem(jobId: string, itemId: string) {
 export function serializeJob(job: RedeemJobRecord) {
   return {
     ...job,
-    items: job.items.map((item) => ({ ...item })),
+    items: job.items.map((item) => ({
+      id: item.id,
+      cdk: item.cdk,
+      cdkMappingId: item.cdkMappingId,
+      tokenTail: item.tokenTail,
+      upstreamOrderId: item.upstreamOrderId,
+      status: item.status,
+      plan: item.plan,
+      message: item.message,
+      error: item.error,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    })),
   };
 }
 

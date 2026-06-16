@@ -1,10 +1,19 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextFunction, Request, Response, Router } from "express";
+import { z } from "zod";
 import { adminPageHtml } from "./admin-page.js";
+import {
+  getCdkStats,
+  importUpstreamCdks,
+  listCdkMappings,
+} from "./cdk-store.js";
 import { config } from "./config.js";
 import { db } from "./database.js";
 
 const adminRouter = Router();
+const importCdksSchema = z.object({
+  cdks: z.string().min(1).max(500_000),
+});
 
 function tokenDigest(value: string) {
   return createHash("sha256").update(value).digest();
@@ -47,6 +56,7 @@ adminRouter.get("/admin", (_request, response) => {
 });
 
 adminRouter.get("/admin/api/dashboard", requireAdmin, (_request, response) => {
+  const cdkStats = getCdkStats();
   const overview = {
     users: (db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number })
       .count,
@@ -66,6 +76,11 @@ adminRouter.get("/admin/api/dashboard", requireAdmin, (_request, response) => {
         .prepare("SELECT COUNT(*) AS count FROM sessions WHERE expires_at > ?")
         .get(new Date().toISOString()) as { count: number }
     ).count,
+    cdkTotal: cdkStats.total,
+    cdkAvailable: cdkStats.available,
+    cdkReserved: cdkStats.reserved,
+    cdkUsed: cdkStats.used,
+    cdkInvalid: cdkStats.invalid,
   };
 
   const users = db
@@ -148,9 +163,38 @@ adminRouter.get("/admin/api/dashboard", requireAdmin, (_request, response) => {
 
   response.json({
     overview,
+    cdkStats,
     users,
     jobs: jobsWithItems,
     authEvents,
+  });
+});
+
+adminRouter.get("/admin/api/cdks", requireAdmin, (request, response) => {
+  const status =
+    typeof request.query.status === "string" ? request.query.status : undefined;
+  const q = typeof request.query.q === "string" ? request.query.q : undefined;
+  const limit =
+    typeof request.query.limit === "string"
+      ? Number.parseInt(request.query.limit, 10)
+      : undefined;
+  const offset =
+    typeof request.query.offset === "string"
+      ? Number.parseInt(request.query.offset, 10)
+      : undefined;
+
+  response.json({
+    stats: getCdkStats(),
+    ...listCdkMappings({ status, q, limit, offset }),
+  });
+});
+
+adminRouter.post("/admin/api/cdks/import", requireAdmin, (request, response) => {
+  const payload = importCdksSchema.parse(request.body);
+  const result = importUpstreamCdks(payload.cdks);
+  response.status(201).json({
+    ...result,
+    stats: getCdkStats(),
   });
 });
 

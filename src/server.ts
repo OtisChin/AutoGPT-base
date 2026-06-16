@@ -3,21 +3,35 @@ import cors from "cors";
 import { ZodError } from "zod";
 import { adminRouter } from "./admin.js";
 import { config } from "./config.js";
+import { ApiError } from "./errors.js";
 import { router } from "./routes.js";
 import { UpstreamError } from "./upstream.js";
 
 const app = express();
 
 app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || config.frontendOrigins.includes(origin)) {
-        callback(null, true);
-        return;
+  cors((request, callback) => {
+    const origin = request.header("origin");
+    const host = request.header("host");
+    let isSameBackendOrigin = false;
+
+    if (origin && host) {
+      try {
+        isSameBackendOrigin = new URL(origin).host === host;
+      } catch {
+        isSameBackendOrigin = false;
       }
-      callback(new Error("Origin is not allowed by CORS"));
-    },
-    credentials: true,
+    }
+
+    if (!origin || config.frontendOrigins.includes(origin) || isSameBackendOrigin) {
+      callback(null, {
+        origin: true,
+        credentials: true,
+      });
+      return;
+    }
+
+    callback(new Error("Origin is not allowed by CORS"));
   }),
 );
 app.use(express.json({ limit: "2mb" }));
@@ -38,6 +52,14 @@ const errorHandler: ErrorRequestHandler = (error, _request, response, next) => {
   if (error instanceof UpstreamError) {
     response.status(error.status && error.status >= 400 ? error.status : 502).json({
       code: "UPSTREAM_ERROR",
+      message: error.message,
+    });
+    return;
+  }
+
+  if (error instanceof ApiError) {
+    response.status(error.status).json({
+      code: error.code,
       message: error.message,
     });
     return;

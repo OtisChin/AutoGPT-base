@@ -94,7 +94,10 @@ export function startJob(job: RedeemJobRecord, inputs: RedeemItemInput[]) {
   for (let index = 0; index < job.items.length; index += 1) {
     const item = job.items[index];
     const input = inputs[index];
-    void processItem(job.id, item.id, input);
+    void processItem(job.id, item.id, {
+      ...input,
+      cdk: item.upstreamCdk ?? item.cdk,
+    });
   }
   const updated = setJobStatus(job.id);
   if (updated) publish(updated);
@@ -200,7 +203,9 @@ export async function resubmitItem(
   });
 
   try {
-    const response = await enqueue(() => createUpstreamOrder(item.cdk, accessToken));
+    const response = await enqueue(() =>
+      createUpstreamOrder(item.upstreamCdk ?? item.cdk, accessToken),
+    );
     updateAndEmit(jobId, itemId, {
       status: "extracting",
       upstreamOrderId: response.order_id,
